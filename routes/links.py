@@ -605,8 +605,21 @@ def _link_paused_response(link):
     return None
 
 
+def _link_unavailable_response(title, heading, message, status_code=410):
+    """Render the standalone unavailable/expired notice page for public visitors."""
+    return (
+        render_template(
+            "link_expired.html",
+            title=title,
+            heading=heading,
+            message=message,
+        ),
+        status_code,
+    )
+
+
 def _link_expiry_response(link):
-    """Return a redirect response if the link has expired or hit its click cap, else None.
+    """Return a 410 response if the link has expired or hit its click cap, else None.
 
     Shared by redirect_link() and password_protected() so password-protected links
     expire exactly like regular links.
@@ -614,11 +627,15 @@ def _link_expiry_response(link):
     # Check Expiration
     if link["expires_at"]:
         try:
-            expires_at = datetime.fromisoformat(link["expires_at"])
+            expires_at = parse_visit_timestamp(link["expires_at"])
             if utcnow() > expires_at:
-                flash("This link has expired.", "warning")
-                return redirect(url_for("main.landing"))
-        except ValueError:
+                return _link_unavailable_response(
+                    title="Link Expired",
+                    heading="This link has expired",
+                    message="This link has expired and is no longer redirecting visitors.",
+                    status_code=410,
+                )
+        except (TypeError, ValueError):
             pass  # Invalid date format, ignore
 
     # Check click cap: reached cap is treated as expired
@@ -629,8 +646,12 @@ def _link_expiry_response(link):
             [link["id"]], one=True,
         )["count"]
         if click_count >= max_clicks:
-            flash("This link has reached its click limit and has expired.", "warning")
-            return redirect(url_for("main.landing"))
+            return _link_unavailable_response(
+                title="Link Expired",
+                heading="This link has reached its click limit",
+                message="This link has reached its click limit and has expired.",
+                status_code=410,
+            )
 
     return None
 
@@ -858,8 +879,12 @@ def redirect_link(code):
         new_state = link["state"]
 
     if new_state == "Inactive":
-        flash("Link became inactive due to decay or abnormal behavior", "warning")
-        return redirect(url_for("main.index"))
+        return _link_unavailable_response(
+            title="Link Inactive",
+            heading="This link is currently inactive",
+            message="This link became inactive due to decay or abnormal behavior.",
+            status_code=410,
+        )
 
     # Return rich Open Graph preview for crawlers (WhatsApp, Telegram, Facebook, etc.) or preview mode
     if is_bot or request.args.get('preview') == '1':
@@ -940,13 +965,21 @@ def show_ads(code):
     
     target_url = request.args.get('target')
     if not target_url:
-        flash("Invalid redirect target", "danger")
-        return redirect(url_for("main.index"))
+        return _link_unavailable_response(
+            title="Invalid Link",
+            heading="Invalid redirect target",
+            message="The requested redirect destination is missing or invalid.",
+            status_code=400,
+        )
     
     link = query_db("SELECT * FROM links WHERE code = ?", [code], one=True)
     if not link:
-        flash("Link not found", "danger")
-        return redirect(url_for("main.index"))
+        return _link_unavailable_response(
+            title="Link Not Found",
+            heading="This link could not be found",
+            message="The link you requested does not exist or has been deleted.",
+            status_code=404,
+        )
 
     # A paused link must not continue through the ads interstitial (#61)
     paused_response = _link_paused_response(link)
@@ -956,8 +989,12 @@ def show_ads(code):
     # Prevent open redirects and reflected XSS by allowing only this link's
     # configured http(s) destinations (#18).
     if not _is_valid_http_url(target_url) or target_url not in _get_allowed_link_targets(link):
-        flash("Invalid redirect target", "danger")
-        return redirect(url_for("main.index"))
+        return _link_unavailable_response(
+            title="Invalid Link",
+            heading="Invalid redirect target",
+            message="The requested redirect destination is not allowed for this link.",
+            status_code=400,
+        )
 
     # Get active ads
     ads_data = query_db(
@@ -1160,8 +1197,12 @@ def password_protected(code):
                     new_state = link["state"]
 
                 if new_state == "Inactive":
-                    flash("Link became inactive due to decay or abnormal behavior", "warning")
-                    return redirect(url_for("main.index"))
+                    return _link_unavailable_response(
+                        title="Link Inactive",
+                        heading="This link is currently inactive",
+                        message="This link became inactive due to decay or abnormal behavior.",
+                        status_code=410,
+                    )
 
                 flash("Password verified successfully!", "success")
                 
@@ -2643,11 +2684,7 @@ def export_csv(code_id):
     bucketed_hours = []
     for row in hourly_raw:
         try:
-            ts_str = row["ts"]
-            if isinstance(ts_str, str) and ts_str.endswith("Z"):
-                ts_str = ts_str[:-1] + "+00:00"
-            dt = datetime.fromisoformat(ts_str)
-            dt_utc = dt.replace(tzinfo=timezone.utc) if dt.tzinfo is None else dt.astimezone(timezone.utc)
+            dt_utc = parse_visit_timestamp(row["ts"]).replace(tzinfo=timezone.utc)
             if use_visitor_tz:
                 tz_name = row["timezone"] or "UTC"
                 try:

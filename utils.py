@@ -480,8 +480,10 @@ def utcnow() -> datetime:
 
 def parse_visit_timestamp(value: str) -> datetime:
     """Read stored ISO visit timestamps as naive UTC, including a trailing Z on Python 3.10."""
-    if isinstance(value, str) and value.endswith("Z"):
-        value = value[:-1] + "+00:00"
+    if isinstance(value, str):
+        value = value.strip().replace(" ", "T", 1)
+        if value.endswith(("Z", "z")):
+            value = value[:-1] + "+00:00"
     timestamp = datetime.fromisoformat(value)
     if timestamp.tzinfo is not None:
         timestamp = timestamp.astimezone(timezone.utc).replace(tzinfo=None)
@@ -579,7 +581,10 @@ def classify_behavior(link_id: int, session_id: str, visits, now: datetime, beha
         engaged_threshold = MULTI_CLICK_THRESHOLD
     
     # Count recent visits within the custom window
-    recent = [datetime.fromisoformat(v["ts"]) for v in visits if (now - datetime.fromisoformat(v["ts"])) < timedelta(hours=returning_window_hours)]
+    recent = [
+        ts for ts in (parse_visit_timestamp(v["ts"]) for v in visits)
+        if (now - ts) < timedelta(hours=returning_window_hours)
+    ]
     
     # Count total visits for this session
     res = query_db(
@@ -624,8 +629,8 @@ def detect_suspicious(visits, now: datetime, ip_hash: str = None, rules: dict = 
         
         if len(same_ip_visits) >= 2:
             # Check if this IP is making requests faster than humanly possible
-            latest = datetime.fromisoformat(same_ip_visits[0]["ts"])
-            second_latest = datetime.fromisoformat(same_ip_visits[1]["ts"])
+            latest = parse_visit_timestamp(same_ip_visits[0]["ts"])
+            second_latest = parse_visit_timestamp(same_ip_visits[1]["ts"])
             delta = (latest - second_latest).total_seconds()
             
             # Flag as suspicious if same IP makes requests < rapid_click_limit
@@ -636,7 +641,7 @@ def detect_suspicious(visits, now: datetime, ip_hash: str = None, rules: dict = 
     # Check for burst pattern: 8+ requests in 1 second (clear bot signature)
     # Increased threshold from 5 to 8 and reduced time from 2s to 1s
     # This catches obvious bots but allows legitimate rapid clicking
-    recent_timestamps = [datetime.fromisoformat(v["ts"]) for v in visits[:15]]
+    recent_timestamps = [parse_visit_timestamp(v["ts"]) for v in visits[:15]]
     if len(recent_timestamps) >= 8:
         time_span = (recent_timestamps[0] - recent_timestamps[7]).total_seconds()
         if time_span < 1.0:
@@ -684,7 +689,7 @@ def evaluate_state(link_id: int, now: datetime, rules: dict = None) -> str:
     if not recent:
         return "Active"
 
-    latest_time = datetime.fromisoformat(recent[0]["ts"])
+    latest_time = parse_visit_timestamp(recent[0]["ts"])
     days_since = (now - latest_time).days
     suspicious_hits = sum(1 for v in recent if v["is_suspicious"])
 

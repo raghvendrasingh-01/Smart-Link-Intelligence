@@ -42,10 +42,77 @@ class MaxClicksRedirectTests(unittest.TestCase):
         self.assertNotIn(b"click limit", resp.data)
         self._add_visit()
         resp = self.client.get("/r/cap2?direct=true")
-        self.assertEqual(resp.status_code, 302)
+        self.assertEqual(resp.status_code, 410)
+        self.assertIn(b"click limit", resp.data)
+        self.assertIn(b"Link Expired", resp.data)
+
+    def test_aware_expires_at_timestamps_render_410_without_type_error(self):
+        conn = sqlite3.connect(self.db_path)
+        uid = conn.execute("SELECT id FROM users").fetchone()[0]
+        for code, expires_at in (
+            ("expz", "2020-01-01T00:00:00Z"),
+            ("expoff", "2020-01-01T02:00:00+02:00"),
+            ("expfut", "2099-01-01T00:00:00Z"),
+        ):
+            conn.execute(
+                "INSERT INTO links (user_id, code, primary_url, returning_url, cta_url, "
+                "behavior_rule, created_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, datetime('now'), ?)",
+                (uid, code, "https://example.com", "https://example.com", "https://example.com", "standard", expires_at),
+            )
+        conn.commit()
+        conn.close()
+
+        for code in ("expz", "expoff"):
+            with self.subTest(code=code):
+                resp = self.client.get(f"/r/{code}?direct=true")
+                self.assertEqual(resp.status_code, 410)
+                self.assertIn(b"This link has expired", resp.data)
+
+        future_resp = self.client.get("/r/expfut?direct=true")
+        self.assertEqual(future_resp.status_code, 302)
+        self.assertNotIn("/login", future_resp.headers["Location"])
+
+    def test_analytics_handles_aware_visit_timestamps(self):
+        conn = sqlite3.connect(self.db_path)
+        uid = conn.execute("SELECT id FROM users").fetchone()[0]
+        for ts in ("2026-12-20T10:00:00Z", "2026-12-20T12:00:00+02:00"):
+            conn.execute(
+                "INSERT INTO visits (link_id, session_id, ip_hash, user_agent, ts, behavior) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (self.link_id, "s", "h", "ua", ts, "Curious"),
+            )
+        conn.commit()
+        conn.close()
+
         with self.client.session_transaction() as sess:
-            flashes = [msg for _, msg in sess.get("_flashes", [])]
-        self.assertTrue(any("click limit" in msg for msg in flashes))
+            sess[config.USER_SESSION_KEY] = uid
+
+        resp = self.client.get("/links/cap2")
+        self.assertEqual(resp.status_code, 200)
+
+    def test_inactive_link_renders_410_instead_of_login_redirect(self):
+        conn = sqlite3.connect(self.db_path)
+        uid = conn.execute("SELECT id FROM users").fetchone()[0]
+        link_id = conn.execute(
+            "INSERT INTO links (user_id, code, primary_url, returning_url, cta_url, "
+            "behavior_rule, created_at, state) VALUES (?, ?, ?, ?, ?, ?, datetime('now'), ?)",
+            (uid, "inact1", "https://example.com", "https://example.com", "https://example.com", "standard", "Active"),
+        ).lastrowid
+        # 20 suspicious visits with aware Z timestamps trigger kill-switch -> Inactive
+        for idx in range(20):
+            conn.execute(
+                "INSERT INTO visits (link_id, session_id, ip_hash, user_agent, ts, behavior, is_suspicious) "
+                "VALUES (?, ?, ?, ?, ?, ?, 1)",
+                (link_id, f"s{idx}", f"h{idx}", "ua", "2026-12-20T00:00:00Z", "Curious"),
+            )
+        conn.commit()
+        conn.close()
+
+        resp = self.client.get("/r/inact1?direct=true")
+        self.assertEqual(resp.status_code, 410)
+        self.assertIn(b"Link Inactive", resp.data)
+        self.assertNotIn("/login", resp.headers.get("Location", ""))
+
 
 if __name__ == "__main__":
     unittest.main()

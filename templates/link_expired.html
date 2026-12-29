@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+
+{% block title %}{{ title or 'Link Expired' }} - Smart Link Intelligence{% endblock %}
+
+{% block content %}
+<div class="container mt-5">
+    <div class="row justify-content-center">
+        <div class="col-md-8 col-lg-6">
+            <div class="card border-secondary shadow-sm">
+                <div class="card-header bg-secondary text-white text-center">
+                    <h1 class="h4 mb-0">
+                        <i class="bi bi-clock-history me-1" aria-hidden="true"></i>
+                        {{ title or 'Link Unavailable' }}
+                    </h1>
+                </div>
+                <div class="card-body text-center">
+                    <div class="mb-4" aria-hidden="true">
+                        <i class="bi bi-exclamation-circle text-secondary" style="font-size: 4rem;"></i>
+                    </div>
+                    <h2 class="h5 card-title">{{ heading or 'This link is no longer available' }}</h2>
+                    <p class="card-text text-muted">
+                        {{ message or 'This link has expired or is no longer active.' }}
+                    </p>
+                    <a href="{{ url_for('main.landing') }}" class="btn btn-outline-secondary rounded-pill px-4 mt-2">
+                        Go to homepage
+                    </a>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+{% endblock %}
