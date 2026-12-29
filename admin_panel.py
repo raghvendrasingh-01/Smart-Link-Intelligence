@@ -468,14 +468,28 @@ def recent_activities_api():
     try:
         limit = request.args.get('limit', 10, type=int)
         limit = max(1, min(limit, 100))
+        user_filter = request.args.get('user', '').strip()
+        activity_filter = request.args.get('activity', '').strip()
+
+        where_conditions = []
+        params = []
+        if user_filter:
+            where_conditions.append("u.username LIKE ? ESCAPE '!'")
+            params.append(escape_like_pattern(user_filter))
+        if activity_filter:
+            where_conditions.append("ua.activity_type LIKE ? ESCAPE '!'")
+            params.append(escape_like_pattern(activity_filter))
+
+        where_clause = "WHERE " + " AND ".join(where_conditions) if where_conditions else ""
         
-        activities = query_db("""
+        activities = query_db(f"""
             SELECT ua.*, u.username
             FROM user_activity ua
             JOIN users u ON ua.user_id = u.id
+            {where_clause}
             ORDER BY ua.timestamp DESC
             LIMIT ?
-        """, [limit])
+        """, params + [limit])
         
         return jsonify({
             'success': True,
@@ -600,6 +614,10 @@ def user_detail(user_id):
         flash("User not found", "danger")
         return redirect(url_for('admin.users'))
     
+    user_dict = dict(user)
+    effective_tier = get_effective_tier(user_dict)
+    user_dict['effective_tier'] = effective_tier
+
     # Get user's links
     links = query_db("""
         SELECT l.*, COUNT(v.id) as clicks
@@ -611,7 +629,7 @@ def user_detail(user_id):
     """, [user_id])
     
     # Get ads based on membership tier
-    if get_effective_tier(user) == 'elite_pro':
+    if effective_tier == 'elite_pro':
         # Elite Pro: Only show ads created by the user
         ads = query_db("""
             SELECT * FROM personalized_ads 
@@ -644,7 +662,7 @@ def user_detail(user_id):
     total_revenue = revenue_data['total'] if revenue_data['total'] else 0.0
     
     return render_template('admin/user_detail.html', 
-                         user=dict(user), 
+                         user=user_dict, 
                          links=[dict(row) for row in links], 
                          ads=[dict(row) for row in ads],
                          activities=[dict(row) for row in activities],
@@ -1155,7 +1173,15 @@ def broadcast():
         flash(f"Broadcast sent successfully to {target_name}", "success")
         return redirect(url_for('admin.broadcast'))
         
-    users_list = query_db("SELECT id, username, membership_tier FROM users ORDER BY username ASC")
+    users_list = query_db(
+        "SELECT id, username, membership_tier, is_premium, premium_expires_at "
+        "FROM users ORDER BY username ASC"
+    )
+    users_data = []
+    for row in users_list:
+        user_dict = dict(row)
+        user_dict['effective_tier'] = get_effective_tier(user_dict)
+        users_data.append(user_dict)
     recent_notifications = query_db("""
         SELECT n.*, u.username as target_name
         FROM notifications n
@@ -1165,7 +1191,7 @@ def broadcast():
     """)
     
     return render_template('admin/broadcast.html', 
-                         users=[dict(row) for row in users_list],
+                         users=users_data,
                          notifications=[dict(row) for row in recent_notifications])
 @admin_bp.route('/analytics')
 @admin_required
@@ -1335,9 +1361,19 @@ def activity():
     """, params, one=True)['count']
     
     total_pages = (total_activities + per_page - 1) // per_page
+    activity_types = [
+        row['activity_type']
+        for row in query_db("""
+            SELECT DISTINCT activity_type
+            FROM user_activity
+            WHERE activity_type IS NOT NULL AND activity_type != ''
+            ORDER BY activity_type ASC
+        """)
+    ]
     
     return render_template('admin/activity.html',
                          activities=[dict(row) for row in activities],
+                         activity_types=activity_types,
                          page=page,
                          total_pages=total_pages,
                          user_filter=user_filter,

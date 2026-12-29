@@ -317,6 +317,82 @@ class UserManagementTests(AdminTestCase):
         )
         self.assertEqual(response.status_code, 404)
 
+    def test_user_detail_uses_effective_tier_for_expired_and_active_premium(self):
+        self.sql(
+            "UPDATE users SET is_premium = 1, membership_tier = 'elite', "
+            "premium_expires_at = ? WHERE id = ?",
+            "2020-01-01T00:00:00",
+            self.alice,
+        )
+        self.sql(
+            "UPDATE users SET is_premium = 1, membership_tier = 'elite_pro', "
+            "premium_expires_at = ? WHERE id = ?",
+            "2099-01-01T00:00:00",
+            self.bob,
+        )
+
+        expired_page = self.client.get(f"/admin/users/{self.alice}").get_data(as_text=True)
+        self.assertIn("Free User", expired_page)
+        self.assertIn("Expired", expired_page)
+        self.assertIn("Grant Premium", expired_page)
+        self.assertIn(f"togglePremium({self.alice}, 'alice', 0)", expired_page)
+        self.assertNotIn("Remove Premium", expired_page)
+
+        active_page = self.client.get(f"/admin/users/{self.bob}").get_data(as_text=True)
+        self.assertIn("Premium User", active_page)
+        self.assertIn("Remove Premium", active_page)
+        self.assertIn(f"togglePremium({self.bob}, 'bob', 1)", active_page)
+
+        broadcast_page = self.client.get("/admin/broadcast").get_data(as_text=True)
+        self.assertIn("Free (Expired)", broadcast_page)
+        self.assertIn("Elite Pro", broadcast_page)
+
+    def test_user_detail_expired_toggle_matches_ui_action(self):
+        self.sql(
+            "UPDATE users SET is_premium = 1, membership_tier = 'elite_pro', "
+            "premium_expires_at = ? WHERE id = ?",
+            "2020-01-01T00:00:00",
+            self.alice,
+        )
+        # Because the user is effectively free, UI shows Grant Premium (0)
+        # and toggling with tier=elite grants elite cleanly.
+        resp = self.toggle(json={"tier": "elite"})
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.get_json()["new_tier"], "elite")
+
+
+class ActivityMonitoringTests(AdminTestCase):
+    def setUp(self):
+        super().setUp()
+        self.login_admin()
+        self.insert(
+            "INSERT INTO user_activity (user_id, activity_type, details, ip_address, timestamp) "
+            "VALUES (?, ?, ?, ?, ?)",
+            self.alice, "export_analytics", "Exported CSV", "127.0.0.1", "2026-12-01T10:00:00",
+        )
+        self.insert(
+            "INSERT INTO user_activity (user_id, activity_type, details, ip_address, timestamp) "
+            "VALUES (?, ?, ?, ?, ?)",
+            self.bob, "password_reset_requested", "Requested reset", "127.0.0.2", "2026-12-01T11:00:00",
+        )
+
+    def test_activity_filter_populated_dynamically_and_polling_wired(self):
+        page = self.client.get("/admin/activity?activity=custom_missing").get_data(as_text=True)
+        self.assertIn('value="export_analytics"', page)
+        self.assertIn('value="password_reset_requested"', page)
+        self.assertIn('value="custom_missing" selected', page)
+        self.assertIn("/admin/api/activities/recent?", page)
+        self.assertNotIn("innerHTML", page)
+
+    def test_recent_activities_api_supports_filters(self):
+        resp = self.client.get("/admin/api/activities/recent?user=alice&activity=export_analytics")
+        self.assertEqual(resp.status_code, 200)
+        data = resp.get_json()
+        self.assertTrue(data["success"])
+        self.assertEqual(data["count"], 1)
+        self.assertEqual(data["activities"][0]["username"], "alice")
+        self.assertEqual(data["activities"][0]["activity_type"], "export_analytics")
+
 
 if __name__ == "__main__":
     unittest.main()
